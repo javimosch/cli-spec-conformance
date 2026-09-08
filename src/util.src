@@ -3,9 +3,18 @@
 // run invokes the tool under test with the given argument string and returns
 // (exit_code, stdout, stderr). exec() already separates the two streams, which
 // is exactly what cli-output-spec §1 is about.
+//
+// Every invocation is bounded: a tool that ignores its arguments and starts a
+// server instead (a real thing that happens) would otherwise hang the harness
+// forever rather than failing the check it is failing.
 func run(argstr) (code, out, err) {
-	code, out, err = exec(tool_path + " " + argstr)
+	code, out, err = exec("timeout " + str(tool_timeout()) + " " + tool_path + " " + argstr)
 }
+
+// tool_timeout is the per-invocation ceiling, in seconds. Generous enough for
+// an interpreted CLI's startup, short enough that a hung tool is reported as a
+// failure within the run.
+func tool_timeout() (s) { s = 20 }
 
 // is_json reports whether s is a parseable JSON document. json_get's error
 // channel distinguishes "not JSON at all" (parse) from "no such key"
@@ -71,8 +80,14 @@ func first_line(s) (l) {
 
 // free_port finds a loopback port nothing is listening on, so the daemon
 // checks never collide with a real service.
+//
+// The search starts at an offset derived from our own pid rather than always
+// at the same number: two harness runs that overlap — a fleet measurement
+// looping over 15 tools, say — would otherwise both pick the base port, and
+// the second one reports the first one's server as a bind failure.
 func free_port() (p) {
-	p = 47110
+	_, pidout, _ := exec("echo $PPID")
+	p = 47110 + parse_int(trim(pidout)) % 700
 	tries := 0
 	while tries < 40 {
 		code, out, _ := exec("ss -ltn 2>/dev/null | grep -c ':" + str(p) + " '")
@@ -103,5 +118,5 @@ func sh(cmd) (code) {
 
 // run_quiet drives the tool under test for its side effect only.
 func run_quiet(argstr) (code) {
-	code = sh(tool_path + " " + argstr)
+	code = sh("timeout " + str(tool_timeout()) + " " + tool_path + " " + argstr)
 }

@@ -48,7 +48,7 @@ func check_guide() {
 	// §2 — the guide is embedded, so it must work with no network. We cannot
 	// unplug the network, but a guide that fetches a URL is slow and fails
 	// closed; a second run under a poisoned proxy must still succeed.
-	pcode, pout, _ := exec("http_proxy=http://127.0.0.1:1 https_proxy=http://127.0.0.1:1 " + tool_path + " guide")
+	pcode, pout, _ := exec("http_proxy=http://127.0.0.1:1 https_proxy=http://127.0.0.1:1 timeout " + str(tool_timeout()) + " " + tool_path + " guide")
 	if pcode == 0 {
 		if is_json(pout) {
 			pass(spec, "guide-embedded", "MUST", "")
