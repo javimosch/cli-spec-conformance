@@ -1,0 +1,131 @@
+// Result accumulation and reporting.
+//
+// The harness is itself a cli-output-spec tool: the report is JSON on stdout,
+// progress goes to stderr, and the exit code is semantic.
+
+type Result struct {
+	spec   string
+	id     string
+	level  string
+	ok     bool
+	detail string
+}
+
+var results = []Result{}
+var tool_name = ""
+var tool_path = ""
+
+// record adds one check outcome.
+func record(spec, id, level, ok, detail) {
+	r := Result{spec: spec, id: id, level: level, ok: ok, detail: detail}
+	results = append(results, r)
+	progress(spec, id, level, ok, detail)
+}
+
+func pass(spec, id, level, detail) {
+	record(spec, id, level, true, detail)
+}
+
+func fail(spec, id, level, detail) {
+	record(spec, id, level, false, detail)
+}
+
+// progress writes one human line per check to stderr. stdout stays pure data.
+func progress(spec, id, level, ok, detail) {
+	mark := "FAIL"
+	if ok {
+		mark = "pass"
+	}
+	line := "  [" + mark + "] " + spec + "/" + id + " (" + level + ")"
+	if ok == false {
+		line = line + " — " + detail
+	}
+	eprintln(line)
+}
+
+// eprintln writes one line to the process's real stderr.
+//
+// MFL has no stderr builtin, and write_file("/dev/stderr", …) opens with
+// O_TRUNC — so when stderr is redirected to a file, every line overwrites the
+// last one and only the final line survives. exec() captures the child's
+// stderr into a pipe, so `>&2` from a subshell does not reach ours either.
+// Appending to /proc/$PPID/fd/2 (our own fd 2, seen from the child) is the one
+// route that reaches the inherited stream and appends. Linux-only, like the
+// `ss` probe the daemon checks already need.
+func eprintln(s) {
+	q := replace(s, "'", "'\\''")
+	c, o, e := exec("printf '%s\\n' '" + q + "' >> /proc/$PPID/fd/2")
+	_ = c
+	_ = o
+	_ = e
+}
+
+// counts walks the results once and returns the four totals that decide the
+// exit code: MUSTs failed is the only one that makes a tool non-conformant.
+func counts() (must_failed, should_failed, passed, total) {
+	must_failed = 0
+	should_failed = 0
+	passed = 0
+	total = 0
+	for _, r := range results {
+		total = total + 1
+		if r.ok {
+			passed = passed + 1
+		} else {
+			if r.level == "MUST" {
+				must_failed = must_failed + 1
+			} else {
+				should_failed = should_failed + 1
+			}
+		}
+	}
+}
+
+// emit prints the JSON report on stdout and returns the process exit code.
+func emit(specs_run) (code) {
+	must_failed, should_failed, passed, total := counts()
+
+	conformant := must_failed == 0
+
+	out := "{\"version\":\"1.0\",\"ok\":" + str(conformant)
+	out = out + ",\"tool\":" + json(tool_name)
+	out = out + ",\"path\":" + json(tool_path)
+	out = out + ",\"specs\":" + json(specs_run)
+	out = out + ",\"summary\":{\"total\":" + str(total)
+	out = out + ",\"passed\":" + str(passed)
+	out = out + ",\"must_failed\":" + str(must_failed)
+	out = out + ",\"should_failed\":" + str(should_failed) + "}"
+	out = out + ",\"checks\":["
+
+	first := true
+	for _, r := range results {
+		if first == false {
+			out = out + ","
+		}
+		first = false
+		out = out + "{\"spec\":" + json(r.spec)
+		out = out + ",\"id\":" + json(r.id)
+		out = out + ",\"level\":" + json(r.level)
+		out = out + ",\"ok\":" + str(r.ok)
+		out = out + ",\"detail\":" + json(r.detail) + "}"
+	}
+	out = out + "]}"
+	println(out)
+
+	code = 0
+	if conformant == false {
+		// 90-99: precondition/state — the tool ran, it just is not conformant.
+		code = 90
+	}
+}
+
+// emit_error prints a cli-output-spec typed error on stdout and exits.
+func emit_error(exit_code, etype, message, suggestion) {
+	out := "{\"ok\":false,\"error\":{\"code\":" + str(exit_code)
+	out = out + ",\"type\":" + json(etype)
+	out = out + ",\"message\":" + json(message)
+	out = out + ",\"recoverable\":false"
+	out = out + ",\"suggestions\":[" + json(suggestion) + "]}}"
+	println(out)
+	exit(exit_code)
+}

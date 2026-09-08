@@ -1,0 +1,156 @@
+// cli-spec-conformance — a validator for the agent-first CLI spec family.
+//
+//   cli-spec-conformance check ./mytool [--specs output,guide,daemon]
+//
+// Points it at any CLI in any language; it runs the tool and asserts the
+// MUST/SHOULD rules of https://cli-specs.intrane.fr. Exit 0 = conformant,
+// 90 = every MUST did not hold.
+
+func main() {
+	argv := args()
+	if len(argv) < 2 {
+		usage()
+		exit(80)
+	}
+
+	cmd := argv[1]
+
+	if cmd == "version" {
+		wants_json := has_flag(argv, "--json")
+		if wants_json {
+			println("{\"version\":\"" + tool_version() + "\",\"name\":\"cli-spec-conformance\"}")
+		} else {
+			println("cli-spec-conformance v" + tool_version())
+		}
+		exit(0)
+	}
+
+	if cmd == "guide" {
+		if has_flag(argv, "--human") {
+			println(guide_markdown())
+		} else {
+			println(guide_json())
+		}
+		exit(0)
+	}
+
+	if cmd == "help-json" {
+		println(help_json())
+		exit(0)
+	}
+
+	if cmd == "help" {
+		usage()
+		exit(0)
+	}
+
+	if cmd == "check" {
+		do_check(argv)
+		return
+	}
+
+	emit_error(85, "unknown_command",
+		"unknown command \""+cmd+"\"",
+		"cli-spec-conformance help-json")
+}
+
+func do_check(argv) {
+	if len(argv) < 3 {
+		emit_error(80, "missing_argument",
+			"check needs the path to the CLI under test",
+			"cli-spec-conformance check ./mytool")
+	}
+
+	path := argv[2]
+	if substr(path, 0, 1) != "/" {
+		if substr(path, 0, 2) != "./" {
+			path = "./" + path
+		}
+	}
+
+	code, _, _ := exec("test -x " + path)
+	if code != 0 {
+		emit_error(90, "tool_not_executable",
+			"no executable at "+path,
+			"build the tool first, then pass its path")
+	}
+	tool_path = path
+
+	tool_name = flag_value(argv, "--tool-name")
+	if len(tool_name) == 0 {
+		_, base, _ := exec("basename " + path)
+		tool_name = trim(base)
+	}
+
+	specs := flag_value(argv, "--specs")
+	if len(specs) == 0 {
+		specs = "output,guide,daemon"
+	}
+
+	selected := []string{}
+	eprintln("cli-spec-conformance: checking " + tool_name + " (" + path + ")")
+
+	if contains(specs, "output") {
+		selected = append(selected, "cli-output-spec")
+		check_output()
+	}
+	if contains(specs, "guide") {
+		selected = append(selected, "cli-guide-spec")
+		check_guide()
+	}
+	if contains(specs, "daemon") {
+		selected = append(selected, "cli-daemon-spec")
+		check_daemon()
+	}
+
+	if len(selected) == 0 {
+		emit_error(80, "no_specs_selected",
+			"--specs matched none of: output, guide, daemon",
+			"cli-spec-conformance check "+path+" --specs output,guide,daemon")
+	}
+
+	exit(emit(selected))
+}
+
+func has_flag(argv, name) (found) {
+	found = false
+	for _, a := range argv {
+		if a == name {
+			found = true
+		}
+	}
+}
+
+// flag_value reads --name value or --name=value.
+func flag_value(argv, name) (v) {
+	v = ""
+	i := 0
+	while i < len(argv) {
+		a := argv[i]
+		if a == name {
+			if i+1 < len(argv) {
+				v = argv[i+1]
+			}
+			return
+		}
+		pfx := name + "="
+		if len(a) > len(pfx) {
+			if substr(a, 0, len(pfx)) == pfx {
+				v = substr(a, len(pfx), len(a))
+				return
+			}
+		}
+		i = i + 1
+	}
+}
+
+func usage() {
+	eprintln("cli-spec-conformance — validate a CLI against the agent-first spec family")
+	eprintln("")
+	eprintln("  cli-spec-conformance check <path> [--specs output,guide,daemon] [--tool-name N]")
+	eprintln("  cli-spec-conformance guide [--human]")
+	eprintln("  cli-spec-conformance help-json")
+	eprintln("  cli-spec-conformance version [--json]")
+	eprintln("")
+	eprintln("Exit: 0 conformant, 90 a MUST failed, 80-85 usage error.")
+}

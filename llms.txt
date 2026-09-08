@@ -1,0 +1,26 @@
+# cli-spec-conformance
+
+A validator for the agent-first CLI spec family (https://cli-specs.intrane.fr).
+Runs a CLI black-box and asserts the MUST/SHOULD rules of cli-output-spec,
+cli-guide-spec and cli-daemon-spec.
+
+## Use it
+
+    cli-spec-conformance check ./mytool [--specs output,guide,daemon]
+
+Report: JSON on stdout {version, ok, tool, path, specs, summary, checks[]}.
+Each check: {spec, id, level: MUST|SHOULD, ok, detail}. Progress: stderr.
+Exit 0 conformant, 90 a MUST failed, 80/85 usage error.
+
+Branch on the check `id`, never on `detail`.
+
+## Learn it
+
+    cli-spec-conformance guide          # embedded, JSON
+    cli-spec-conformance help-json      # command catalog
+
+## Notes
+
+- --specs daemon starts and stops the real tool on a free loopback port.
+  Omit it for a CLI with no embedded HTTP server.
+- Linux only: `ss` for the listen table, /proc/$PPID/fd/2 for stderr.

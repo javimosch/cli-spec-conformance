@@ -1,0 +1,107 @@
+// Shared probes: run the tool, inspect its streams, look for a JSON body.
+
+// run invokes the tool under test with the given argument string and returns
+// (exit_code, stdout, stderr). exec() already separates the two streams, which
+// is exactly what cli-output-spec §1 is about.
+func run(argstr) (code, out, err) {
+	code, out, err = exec(tool_path + " " + argstr)
+}
+
+// is_json reports whether s is a parseable JSON document. json_get's error
+// channel distinguishes "not JSON at all" (parse) from "no such key"
+// (notfound), so a probe for an absent key is a cheap validity test.
+func is_json(s) (ok) {
+	t := trim(s)
+	ok = false
+	if len(t) == 0 {
+		return
+	}
+	head := substr(t, 0, 1)
+	if head != "{" {
+		if head != "[" {
+			return
+		}
+	}
+	_, e := json_get(t, ".__conformance_probe__")
+	ok = e != "parse"
+}
+
+// json_str reads a string field and strips the quotes json_get leaves on.
+func json_str(body, path) (v) {
+	raw, e := json_get(body, path)
+	v = ""
+	if len(e) > 0 {
+		return
+	}
+	raw = trim(raw)
+	if len(raw) >= 2 {
+		if substr(raw, 0, 1) == "\"" {
+			v = substr(raw, 1, len(raw)-1)
+			return
+		}
+	}
+	v = raw
+}
+
+// json_has reports whether a path resolves at all.
+func json_has(body, path) (ok) {
+	_, e := json_get(body, path)
+	ok = len(e) == 0
+}
+
+// has_ansi looks for an ESC byte — cli-output-spec §1 forbids escape sequences
+// on stdout, because an agent reads stdout as data.
+func has_ansi(s) (found) {
+	esc := bytes_str(from_hex("1b"))
+	found = contains(s, esc)
+}
+
+// first_line is used in failure details so the report stays one line per check.
+func first_line(s) (l) {
+	t := trim(s)
+	i := index(t, "\n")
+	if i >= 0 {
+		t = substr(t, 0, i)
+	}
+	if len(t) > 160 {
+		t = substr(t, 0, 160) + "…"
+	}
+	l = t
+}
+
+// free_port finds a loopback port nothing is listening on, so the daemon
+// checks never collide with a real service.
+func free_port() (p) {
+	p = 47110
+	tries := 0
+	while tries < 40 {
+		code, out, _ := exec("ss -ltn 2>/dev/null | grep -c ':" + str(p) + " '")
+		_ = code
+		if trim(out) == "0" {
+			return
+		}
+		p = p + 1
+		tries = tries + 1
+	}
+}
+
+// listening_addr returns the local address the tool bound the port to, as
+// reported by the kernel — the only honest way to check the loopback default.
+func listening_addr(port) (addr) {
+	_, out, _ := exec("ss -ltn 2>/dev/null | grep ':" + str(port) + " ' | awk '{print $4}' | head -1")
+	addr = trim(out)
+}
+
+// sh runs a shell command for its side effect only. exec() is multi-assign
+// only, so this is the statement-position wrapper.
+func sh(cmd) (code) {
+	c, o, e := exec(cmd)
+	_ = o
+	_ = e
+	code = c
+}
+
+// run_quiet drives the tool under test for its side effect only.
+func run_quiet(argstr) (code) {
+	code = sh(tool_path + " " + argstr)
+}

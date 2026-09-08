@@ -1,0 +1,134 @@
+// cli-output-spec conformance checks.
+// https://github.com/javimosch/cli-output-spec — PROTOCOL.md §1-§7.
+
+func check_output() {
+	spec := "cli-output-spec"
+
+	// §4 — a machine-readable command catalog must exist.
+	code, out, errout := run("help-json")
+	if code != 0 {
+		fail(spec, "help-json-exit", "MUST", "`help-json` exited "+str(code)+" — expected 0")
+	} else {
+		pass(spec, "help-json-exit", "MUST", "")
+	}
+
+	if is_json(out) {
+		pass(spec, "help-json-parseable", "MUST", "")
+
+		// §4 — the catalog must list commands and the exit code mapping.
+		if json_has(out, ".commands") {
+			pass(spec, "help-json-commands", "MUST", "")
+		} else {
+			fail(spec, "help-json-commands", "MUST", "catalog has no .commands key")
+		}
+		if json_has(out, ".exit_codes") {
+			pass(spec, "help-json-exit-codes", "SHOULD", "")
+		} else {
+			fail(spec, "help-json-exit-codes", "SHOULD", "catalog has no .exit_codes mapping")
+		}
+	} else {
+		fail(spec, "help-json-parseable", "MUST", "stdout is not JSON: "+first_line(out))
+		fail(spec, "help-json-commands", "MUST", "no catalog to inspect")
+		fail(spec, "help-json-exit-codes", "SHOULD", "no catalog to inspect")
+	}
+
+	// §1 — stdout carries data only: no ANSI, no log noise.
+	if has_ansi(out) {
+		fail(spec, "stdout-no-ansi", "MUST", "stdout contains ANSI escape sequences")
+	} else {
+		pass(spec, "stdout-no-ansi", "MUST", "")
+	}
+	_ = errout
+
+	// §2/§3 — an unknown command is an input error: exit 80-89 with a typed body.
+	bcode, bout, berr := run("__no_such_command__")
+	if bcode >= 80 {
+		if bcode <= 89 {
+			pass(spec, "unknown-command-exit", "MUST", "")
+		} else {
+			fail(spec, "unknown-command-exit", "MUST", "exit "+str(bcode)+" is outside the 80-89 input range")
+		}
+	} else {
+		fail(spec, "unknown-command-exit", "MUST", "exit "+str(bcode)+" — expected 80-89 for an unknown command")
+	}
+
+	// The typed error may land on stdout (with --json) or stderr; accept either.
+	body := bout
+	if is_json(body) == false {
+		body = berr
+	}
+	if is_json(body) {
+		pass(spec, "error-typed", "MUST", "")
+		check_error_shape(spec, body, bcode)
+	} else {
+		fail(spec, "error-typed", "MUST", "no JSON error body on stdout or stderr: "+first_line(berr))
+		fail(spec, "error-fields", "MUST", "no error body to inspect")
+		fail(spec, "error-code-matches-exit", "MUST", "no error body to inspect")
+	}
+
+	// §1 — stderr must never be the only place the answer appears. A tool that
+	// prints nothing at all on stdout for a successful command fails the
+	// "an agent that ignores stderr still gets the result" rule.
+	vcode, vout, _ := run("version")
+	if vcode == 0 {
+		if len(trim(vout)) > 0 {
+			pass(spec, "stdout-carries-result", "MUST", "")
+		} else {
+			fail(spec, "stdout-carries-result", "MUST", "`version` printed nothing on stdout")
+		}
+	} else {
+		fail(spec, "stdout-carries-result", "MUST", "`version` exited "+str(vcode))
+	}
+
+	// §5 — --json must be available and consistent.
+	jcode, jout, _ := run("version --json")
+	if jcode == 0 {
+		if is_json(jout) {
+			pass(spec, "json-flag", "SHOULD", "")
+		} else {
+			fail(spec, "json-flag", "SHOULD", "`version --json` stdout is not JSON")
+		}
+	} else {
+		fail(spec, "json-flag", "SHOULD", "`version --json` exited "+str(jcode))
+	}
+}
+
+// check_error_shape validates the typed error against error.schema.json's
+// required fields, and §2's rule that the code matches the exit status.
+func check_error_shape(spec, body, exit_code) {
+	missing := []string{}
+	if json_has(body, ".error.code") == false {
+		missing = append(missing, "code")
+	}
+	if json_has(body, ".error.type") == false {
+		missing = append(missing, "type")
+	}
+	if json_has(body, ".error.message") == false {
+		missing = append(missing, "message")
+	}
+	if json_has(body, ".error.recoverable") == false {
+		missing = append(missing, "recoverable")
+	}
+	if len(missing) == 0 {
+		pass(spec, "error-fields", "MUST", "")
+	} else {
+		fail(spec, "error-fields", "MUST", "error object missing: "+join(missing, ", "))
+	}
+
+	if json_has(body, ".error.suggestions") {
+		pass(spec, "error-suggestions", "SHOULD", "")
+	} else {
+		fail(spec, "error-suggestions", "SHOULD", "no .error.suggestions — agents have no next action")
+	}
+
+	raw := json_str(body, ".error.code")
+	if len(raw) == 0 {
+		fail(spec, "error-code-matches-exit", "MUST", "no .error.code to compare with the exit status")
+		return
+	}
+	if parse_int(raw) == exit_code {
+		pass(spec, "error-code-matches-exit", "MUST", "")
+	} else {
+		fail(spec, "error-code-matches-exit", "MUST", ".error.code="+raw+" but the process exited "+str(exit_code))
+	}
+}

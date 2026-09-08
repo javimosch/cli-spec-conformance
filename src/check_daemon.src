@@ -1,0 +1,187 @@
+// cli-daemon-spec conformance checks.
+// https://github.com/javimosch/cli-daemon-spec — PROTOCOL.md §1-§9.
+//
+// These checks start a real server on a free loopback port and talk to it, so
+// they exercise the contract rather than grep for it.
+
+func check_daemon() {
+	spec := "cli-daemon-spec"
+	port := free_port()
+	base := "http://127.0.0.1:" + str(port)
+
+	// §1 — `serve --port P` starts a server, detached here so we can probe it.
+	logf := "/tmp/cli-spec-conformance-serve." + str(port) + ".log"
+	sh("nohup " + tool_path + " serve --port " + str(port) + " > " + logf + " 2>&1 & echo $! > " + logf + ".pid")
+
+	healthy := wait_health(base, 50)
+	if healthy == false {
+		fail(spec, "serve-starts", "MUST", "`serve --port "+str(port)+"` never answered GET /_health within 5s")
+		fail(spec, "serve-loopback-default", "MUST", "server not running")
+		fail(spec, "health-shape", "MUST", "server not running")
+		fail(spec, "shutdown", "MUST", "server not running")
+		kill_pidfile(logf + ".pid")
+		check_daemon_subcommands(spec, port)
+		return
+	}
+	pass(spec, "serve-starts", "MUST", "")
+
+	// §1 — the default bind is 127.0.0.1. We passed no --host, so whatever the
+	// kernel reports as the listen address IS the tool's default.
+	addr := listening_addr(port)
+	if contains(addr, "127.0.0.1") {
+		pass(spec, "serve-loopback-default", "MUST", "")
+	} else {
+		fail(spec, "serve-loopback-default", "MUST", "bound "+addr+" with no --host — the default must be 127.0.0.1")
+	}
+
+	// §2 — GET /_health is open and returns {"ok":true,"service":...,"pid":...}.
+	status, body, herr := http_get(base + "/_health")
+	if len(herr) > 0 {
+		fail(spec, "health-shape", "MUST", "GET /_health failed: "+herr)
+	} else {
+		if status != 200 {
+			fail(spec, "health-shape", "MUST", "GET /_health returned "+str(status)+" — expected 200")
+		} else {
+			missing := []string{}
+			if json_has(body, ".ok") == false {
+				missing = append(missing, "ok")
+			}
+			if json_has(body, ".service") == false {
+				missing = append(missing, "service")
+			}
+			if json_has(body, ".pid") == false {
+				missing = append(missing, "pid")
+			}
+			if len(missing) == 0 {
+				pass(spec, "health-shape", "MUST", "")
+			} else {
+				fail(spec, "health-shape", "MUST", "/_health body missing: "+join(missing, ", "))
+			}
+		}
+	}
+
+	// §3 — POST /_shutdown answers before exiting, then the port goes away.
+	scode, sbody, serr := http_request("POST", base+"/_shutdown", []string{}, "")
+	if len(serr) > 0 {
+		fail(spec, "shutdown", "MUST", "POST /_shutdown failed: "+serr)
+	} else {
+		if scode != 200 {
+			fail(spec, "shutdown", "MUST", "POST /_shutdown returned "+str(scode)+" — expected 200")
+		} else {
+			if json_has(sbody, ".stopping") {
+				gone := wait_gone(base, 30)
+				if gone {
+					pass(spec, "shutdown", "MUST", "")
+				} else {
+					fail(spec, "shutdown", "MUST", "/_shutdown answered 200 but the server is still listening 3s later")
+				}
+			} else {
+				fail(spec, "shutdown", "MUST", "/_shutdown body has no .stopping field")
+			}
+		}
+	}
+
+	kill_pidfile(logf + ".pid")
+	sh("rm -f " + logf + " " + logf + ".pid")
+
+	check_daemon_subcommands(spec, port)
+}
+
+// check_daemon_subcommands covers §4: daemon start|stop|status, idempotent.
+func check_daemon_subcommands(spec, port) {
+	base := "http://127.0.0.1:" + str(port)
+
+	// §4 — `daemon status` on a stopped daemon is a clean, truthful answer.
+	code, out, _ := run("daemon status")
+	if is_json(out) {
+		pass(spec, "daemon-status-json", "SHOULD", "")
+	} else {
+		fail(spec, "daemon-status-json", "SHOULD", "`daemon status` stdout is not JSON")
+	}
+	_ = code
+
+	// §4 — `daemon stop` when nothing runs is a no-op success, not an error.
+	scode, _, _ := run("daemon stop --port " + str(port))
+	if scode == 0 {
+		pass(spec, "daemon-stop-noop", "MUST", "")
+	} else {
+		fail(spec, "daemon-stop-noop", "MUST", "`daemon stop` on a stopped daemon exited "+str(scode)+" — must be a no-op success")
+	}
+
+	// §4 — `daemon start` launches detached and returns once healthy.
+	code1, _, _ := run("daemon start --port " + str(port))
+	if code1 != 0 {
+		fail(spec, "daemon-start", "MUST", "`daemon start` exited "+str(code1))
+		fail(spec, "daemon-start-idempotent", "MUST", "daemon never started")
+		return
+	}
+	if wait_health(base, 50) {
+		pass(spec, "daemon-start", "MUST", "")
+	} else {
+		fail(spec, "daemon-start", "MUST", "`daemon start` returned 0 but /_health never answered")
+		run_quiet("daemon stop --port " + str(port))
+		return
+	}
+
+	// §4 — starting again must not race a second process onto the port.
+	code2, _, _ := run("daemon start --port " + str(port))
+	nproc := listener_count(port)
+	if code2 == 0 {
+		if nproc <= 1 {
+			pass(spec, "daemon-start-idempotent", "MUST", "")
+		} else {
+			fail(spec, "daemon-start-idempotent", "MUST", "a second `daemon start` left "+str(nproc)+" listeners on the port")
+		}
+	} else {
+		fail(spec, "daemon-start-idempotent", "MUST", "a second `daemon start` exited "+str(code2)+" — it must report the running instance and succeed")
+	}
+
+	// §4 — stop actually stops.
+	run_quiet("daemon stop --port " + str(port))
+	if wait_gone(base, 30) {
+		pass(spec, "daemon-stop", "MUST", "")
+	} else {
+		fail(spec, "daemon-stop", "MUST", "`daemon stop` returned but the port is still listening")
+		sh("fuser -k " + str(port) + "/tcp 2>/dev/null")
+	}
+}
+
+// wait_health polls /_health rather than sleeping a fixed amount (§4).
+func wait_health(base, tries) (ok) {
+	ok = false
+	i := 0
+	while i < tries {
+		status, _, err := http_get(base + "/_health")
+		if len(err) == 0 {
+			if status == 200 {
+				ok = true
+				return
+			}
+		}
+		sleep(100)
+		i = i + 1
+	}
+}
+
+func wait_gone(base, tries) (ok) {
+	ok = false
+	i := 0
+	while i < tries {
+		_, _, err := http_get(base + "/_health")
+		if len(err) > 0 {
+			ok = true
+			return
+		}
+		sleep(100)
+		i = i + 1
+	}
+}
+
+func listener_count(port) (n) {
+	_, out, _ := exec("ss -ltn 2>/dev/null | grep -c ':" + str(port) + " '")
+	n = parse_int(trim(out))
+}
+
+func kill_pidfile(path) {
+	sh("kill $(cat " + path + " 2>/dev/null) 2>/dev/null")
+}

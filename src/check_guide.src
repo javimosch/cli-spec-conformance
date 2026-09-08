@@ -1,0 +1,81 @@
+// cli-guide-spec conformance checks.
+// https://github.com/javimosch/cli-guide-spec — PROTOCOL.md §1-§5.
+
+func check_guide() {
+	spec := "cli-guide-spec"
+
+	// §2 — `<tool> guide` exists, exits 0, and emits the guide on stdout.
+	code, out, _ := run("guide")
+	if code != 0 {
+		fail(spec, "guide-exit", "MUST", "`guide` exited "+str(code)+" — expected 0")
+	} else {
+		pass(spec, "guide-exit", "MUST", "")
+	}
+
+	if is_json(out) == false {
+		// §1 allows a markdown flavor, but then it must still be a JSON object
+		// wrapping the markdown under "guide".
+		fail(spec, "guide-json", "MUST", "`guide` stdout is not JSON: "+first_line(out))
+		return
+	}
+	pass(spec, "guide-json", "MUST", "")
+
+	// §1 — the JSON agent-skill flavor's required keys (guide.schema.json).
+	// The markdown flavor is conformant with just {"guide": "..."}.
+	if json_has(out, ".guide") {
+		pass(spec, "guide-body", "MUST", "markdown flavor")
+	} else {
+		missing := []string{}
+		for _, k := range []string{"one_liner", "model", "loop", "concepts", "commands", "examples", "gotchas"} {
+			if json_has(out, "."+k) == false {
+				missing = append(missing, k)
+			}
+		}
+		if len(missing) == 0 {
+			pass(spec, "guide-body", "MUST", "agent-skill flavor")
+		} else {
+			fail(spec, "guide-body", "MUST", "guide missing required keys: "+join(missing, ", "))
+		}
+	}
+
+	// §4 — the guide should carry the tool's version.
+	if json_has(out, ".version") {
+		pass(spec, "guide-version", "SHOULD", "")
+	} else {
+		fail(spec, "guide-version", "SHOULD", "guide has no .version field")
+	}
+
+	// §2 — the guide is embedded, so it must work with no network. We cannot
+	// unplug the network, but a guide that fetches a URL is slow and fails
+	// closed; a second run under a poisoned proxy must still succeed.
+	pcode, pout, _ := exec("http_proxy=http://127.0.0.1:1 https_proxy=http://127.0.0.1:1 " + tool_path + " guide")
+	if pcode == 0 {
+		if is_json(pout) {
+			pass(spec, "guide-embedded", "MUST", "")
+		} else {
+			fail(spec, "guide-embedded", "MUST", "guide output changed with the network blocked — it is fetched, not embedded")
+		}
+	} else {
+		fail(spec, "guide-embedded", "MUST", "`guide` exited "+str(pcode)+" with the network blocked — it fetches at runtime")
+	}
+
+	// §2 — --human renders the same content as markdown.
+	hcode, hout, _ := run("guide --human")
+	if hcode == 0 {
+		if len(trim(hout)) > 0 {
+			pass(spec, "guide-human", "SHOULD", "")
+		} else {
+			fail(spec, "guide-human", "SHOULD", "`guide --human` printed nothing")
+		}
+	} else {
+		fail(spec, "guide-human", "SHOULD", "`guide --human` exited "+str(hcode))
+	}
+
+	// §2 — the guide must be discoverable from the command catalog.
+	_, hj, _ := run("help-json")
+	if contains(hj, "guide") {
+		pass(spec, "guide-advertised", "SHOULD", "")
+	} else {
+		fail(spec, "guide-advertised", "SHOULD", "`guide` is not listed in help-json")
+	}
+}
