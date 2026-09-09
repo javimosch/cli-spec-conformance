@@ -35,9 +35,12 @@ func check_daemon() {
 	}
 
 	// §2 — GET /_health is open and returns {"ok":true,"service":...,"pid":...}.
-	status, body, herr := http_get(base + "/_health")
-	if len(herr) > 0 {
-		fail(spec, "health-shape", "MUST", "GET /_health failed: "+herr)
+	body_file := scratch_path("health")
+	status := http_status("GET", base+"/_health", "", body_file)
+	body := read_file(body_file)
+	sh("rm -f " + body_file)
+	if status == 0 {
+		fail(spec, "health-shape", "MUST", "GET /_health did not answer within 5s")
 	} else {
 		if status != 200 {
 			fail(spec, "health-shape", "MUST", "GET /_health returned "+str(status)+" — expected 200")
@@ -61,9 +64,16 @@ func check_daemon() {
 	}
 
 	// §3 — POST /_shutdown answers before exiting, then the port goes away.
-	scode, sbody, serr := http_request("POST", base+"/_shutdown", []string{}, "")
-	if len(serr) > 0 {
-		fail(spec, "shutdown", "MUST", "POST /_shutdown failed: "+serr)
+	//
+	// Bounded on purpose: a tool that exits before flushing its response leaves
+	// the client waiting on a body that never arrives, which is a failed check,
+	// not a reason to stall.
+	sbody_file := scratch_path("shutdown")
+	scode := http_status("POST", base+"/_shutdown", "", sbody_file)
+	sbody := read_file(sbody_file)
+	sh("rm -f " + sbody_file)
+	if scode == 0 {
+		fail(spec, "shutdown", "MUST", "POST /_shutdown did not complete within 5s — the response was never finished (does the tool exit before flushing it?)")
 	} else {
 		if scode != 200 {
 			fail(spec, "shutdown", "MUST", "POST /_shutdown returned "+str(scode)+" — expected 200")
@@ -161,12 +171,9 @@ func wait_health(base, tries) (ok) {
 	ok = false
 	i := 0
 	while i < tries {
-		status, _, err := http_get(base + "/_health")
-		if len(err) == 0 {
-			if status == 200 {
-				ok = true
-				return
-			}
+		if http_status("GET", base+"/_health", "", "") == 200 {
+			ok = true
+			return
 		}
 		sleep(100)
 		i = i + 1
@@ -177,8 +184,7 @@ func wait_gone(base, tries) (ok) {
 	ok = false
 	i := 0
 	while i < tries {
-		_, _, err := http_get(base + "/_health")
-		if len(err) > 0 {
+		if http_status("GET", base+"/_health", "", "") != 200 {
 			ok = true
 			return
 		}

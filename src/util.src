@@ -148,3 +148,33 @@ func sh(cmd) (code) {
 func run_quiet(argstr) (code) {
 	code = sh("timeout " + str(tool_timeout()) + " " + tool_path + " " + argstr)
 }
+
+// ---- bounded HTTP ----
+//
+// machin's http_get/http_request have no timeout, so a server that accepts a
+// connection and never finishes the response hangs the harness forever. That is
+// exactly what a tool failing the /_shutdown rule looks like: it answers, exits
+// mid-flush, and the client waits on a body that will never arrive. A tool
+// misbehaving must fail its check, not stall the run — so every request the
+// harness makes goes through curl with a hard --max-time.
+
+// http_status returns the HTTP status code for a request, or 0 if the server
+// did not answer in time. body_path, when non-empty, receives the response body.
+func http_status(method, url, header, body_path) (status) {
+	hdr := ""
+	if len(header) > 0 {
+		hdr = " -H " + shell_quote(header)
+	}
+	out_to := " -o /dev/null"
+	if len(body_path) > 0 {
+		out_to = " -o " + body_path
+	}
+	cmd := "curl -s --max-time 5 -X " + method + hdr + out_to +
+		" -w '%{http_code}' " + shell_quote(url) + " 2>/dev/null"
+	_, out, _ := exec(cmd)
+	status = parse_int(trim(out))
+}
+
+func shell_quote(s) (q) {
+	q = "'" + replace(s, "'", "'\\''") + "'"
+}
