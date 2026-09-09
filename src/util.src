@@ -169,7 +169,16 @@ func http_status(method, url, header, body_path) (status) {
 	if len(body_path) > 0 {
 		out_to = " -o " + body_path
 	}
-	cmd := "curl -s --max-time 5 -X " + method + hdr + out_to +
+	// --data '' on a POST, so curl sends Content-Length: 0. Without it curl
+	// sends a POST with no length header at all, and a strict server answers
+	// 411 Length Required — which is legal, and would fail a tool for the
+	// harness's sloppiness rather than its own. Every daemon-stop client in the
+	// wild sends the zero length; so does this.
+	body_arg := ""
+	if method == "POST" {
+		body_arg = " --data ''"
+	}
+	cmd := "curl -s --max-time 5 -X " + method + hdr + body_arg + out_to +
 		" -w '%{http_code}' " + shell_quote(url) + " 2>/dev/null"
 	_, out, _ := exec(cmd)
 	status = parse_int(trim(out))
