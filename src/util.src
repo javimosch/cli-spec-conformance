@@ -1,14 +1,43 @@
 // Shared probes: run the tool, inspect its streams, look for a JSON body.
 
 // run invokes the tool under test with the given argument string and returns
-// (exit_code, stdout, stderr). exec() already separates the two streams, which
-// is exactly what cli-output-spec §1 is about.
+// (exit_code, stdout, stderr).
 //
-// Every invocation is bounded: a tool that ignores its arguments and starts a
-// server instead (a real thing that happens) would otherwise hang the harness
-// forever rather than failing the check it is failing.
+// The tool's streams go to FILES, not to exec()'s captured pipes. exec() reads
+// its child's output through a pipe and waits for EOF, and a daemon the tool
+// spawns inherits that pipe — so the pipe never closes, exec() never returns,
+// and `timeout` does not help because it kills the direct child while the
+// grandchild keeps the write end open. That hung a CI job for five hours.
+// Redirecting to files means nothing the tool leaves behind can hold the
+// harness (or the CI runner) open.
+//
+// Every invocation is also bounded by `timeout`: a tool that ignores its
+// arguments and starts a server instead of printing a version is a real thing
+// that happens, and it should fail its check rather than stall the run.
 func run(argstr) (code, out, err) {
-	code, out, err = exec("timeout " + str(tool_timeout()) + " " + tool_path + " " + argstr)
+	ob := scratch_path("out")
+	eb := scratch_path("err")
+	code = sh("timeout " + str(tool_timeout()) + " " + tool_path + " " + argstr +
+		" > " + ob + " 2> " + eb + " < /dev/null")
+	out = read_file(ob)
+	err = read_file(eb)
+	sh("rm -f " + ob + " " + eb)
+}
+
+// scratch_path names a per-run temp file, so two harness runs in parallel do
+// not read each other's captured output.
+func scratch_path(kind) (p) {
+	p = "/tmp/cli-spec-conformance." + str(run_id()) + "." + kind
+}
+
+var cached_run_id = 0
+
+func run_id() (id) {
+	if cached_run_id == 0 {
+		_, out, _ := exec("echo $PPID")
+		cached_run_id = parse_int(trim(out))
+	}
+	id = cached_run_id
 }
 
 // tool_timeout is the per-invocation ceiling, in seconds. Generous enough for
@@ -86,8 +115,7 @@ func first_line(s) (l) {
 // looping over 15 tools, say — would otherwise both pick the base port, and
 // the second one reports the first one's server as a bind failure.
 func free_port() (p) {
-	_, pidout, _ := exec("echo $PPID")
-	p = 47110 + parse_int(trim(pidout)) % 700
+	p = 47110 + run_id() % 700
 	tries := 0
 	while tries < 40 {
 		code, out, _ := exec("ss -ltn 2>/dev/null | grep -c ':" + str(p) + " '")

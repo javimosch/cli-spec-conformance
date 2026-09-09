@@ -82,6 +82,7 @@ func check_daemon() {
 	}
 
 	kill_pidfile(logf + ".pid")
+	reap(port)
 	sh("rm -f " + logf + " " + logf + ".pid")
 
 	check_daemon_subcommands(spec, port)
@@ -142,8 +143,17 @@ func check_daemon_subcommands(spec, port) {
 		pass(spec, "daemon-stop", "MUST", "")
 	} else {
 		fail(spec, "daemon-stop", "MUST", "`daemon stop` returned but the port is still listening")
-		sh("fuser -k " + str(port) + "/tcp 2>/dev/null")
 	}
+
+	// Unconditional: a server that outlives these checks holds the caller's
+	// stdout open, which wedges a CI step long after the harness has finished.
+	reap(port)
+}
+
+// reap kills anything still listening on the test port, whatever the checks
+// concluded about it.
+func reap(port) {
+	sh("fuser -k " + str(port) + "/tcp 2>/dev/null")
 }
 
 // wait_health polls /_health rather than sleeping a fixed amount (§4).
