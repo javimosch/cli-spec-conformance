@@ -40,10 +40,10 @@ func progress(spec, id, level, ok, detail) {
 	if ok == false {
 		line = line + " — " + detail
 	}
-	eprintln(line)
+	eprintlnX(line)
 }
 
-// eprintln writes one line to the process's real stderr.
+// eprintlnX writes one line to the process's real stderr.
 //
 // MFL has no stderr builtin, and write_file("/dev/stderr", …) opens with
 // O_TRUNC — so when stderr is redirected to a file, every line overwrites the
@@ -52,7 +52,7 @@ func progress(spec, id, level, ok, detail) {
 // Appending to /proc/$PPID/fd/2 (our own fd 2, seen from the child) is the one
 // route that reaches the inherited stream and appends. Linux-only, like the
 // `ss` probe the daemon checks already need.
-func eprintln(s) {
+func eprintlnX(s) {
 	q := replace(s, "'", "'\\''")
 	c, o, e := exec("printf '%s\\n' '" + q + "' >> /proc/$PPID/fd/2")
 	_ = c

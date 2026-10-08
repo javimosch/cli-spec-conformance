@@ -88,7 +88,7 @@ func do_check(argv) {
 	}
 
 	selected := []string{}
-	eprintln("cli-spec-conformance: checking " + tool_name + " (" + path + ")")
+	eprintlnX("cli-spec-conformance: checking " + tool_name + " (" + path + ")")
 
 	if contains(specs, "output") {
 		selected = append(selected, "cli-output-spec")
@@ -145,12 +145,12 @@ func flag_value(argv, name) (v) {
 }
 
 func usage() {
-	eprintln("cli-spec-conformance — validate a CLI against the agent-first spec family")
-	eprintln("")
-	eprintln("  cli-spec-conformance check <path> [--specs output,guide,daemon] [--tool-name N]")
-	eprintln("  cli-spec-conformance guide [--human]")
-	eprintln("  cli-spec-conformance help-json")
-	eprintln("  cli-spec-conformance version [--json]")
-	eprintln("")
-	eprintln("Exit: 0 conformant, 90 a MUST failed, 80-85 usage error.")
+	eprintlnX("cli-spec-conformance — validate a CLI against the agent-first spec family")
+	eprintlnX("")
+	eprintlnX("  cli-spec-conformance check <path> [--specs output,guide,daemon] [--tool-name N]")
+	eprintlnX("  cli-spec-conformance guide [--human]")
+	eprintlnX("  cli-spec-conformance help-json")
+	eprintlnX("  cli-spec-conformance version [--json]")
+	eprintlnX("")
+	eprintlnX("Exit: 0 conformant, 90 a MUST failed, 80-85 usage error.")
 }
