@@ -124,7 +124,8 @@ when its token cannot be stored.
 
 ## Requirements
 
-Linux. The daemon checks use `curl`, `fuser`, `ps` and `ss` (iproute2).
+Linux. The daemon checks use `curl`, `fuser`, `ps` and `ss` (iproute2), and
+progress lines reach stderr through `/proc/$PPID/fd/2`.
 
 ## Exit codes
 
