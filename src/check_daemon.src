@@ -1,32 +1,49 @@
-// cli-daemon-spec conformance checks.
+// cli-daemon-spec 2.0 conformance checks.
 // https://github.com/javimosch/cli-daemon-spec — PROTOCOL.md §1-§9.
 //
-// These checks start a real server on a free loopback port and talk to it, so
-// they exercise the contract rather than grep for it.
+// These checks start real servers on a free loopback port and signal them, so
+// they exercise the contract rather than grep for it. Every server and every
+// `daemon` call runs under a throwaway HOME, so real PID files can neither
+// affect a result nor be touched.
+//
+// Only the HTTP shape is covered, not the no-HTTP variant (§5.5).
+
+var daemon_home = ""
 
 func check_daemon() {
 	spec := "cli-daemon-spec"
 	port := free_port()
 	base := "http://127.0.0.1:" + str(port)
+	daemon_home = scratch_path("home")
+	sh("rm -rf " + daemon_home + "; mkdir -p " + daemon_home)
+	tool_env = "HOME=" + daemon_home + " "
 
 	// §1 — `serve --port P` starts a server, detached here so we can probe it.
-	logf := "/tmp/cli-spec-conformance-serve." + str(port) + ".log"
-	sh("nohup " + tool_path + " serve --port " + str(port) + " > " + logf + " 2>&1 & echo $! > " + logf + ".pid")
-
-	healthy := wait_health(base, 50)
-	if healthy == false {
+	fg := serve_bg(port)
+	if wait_health(base, 50) == false {
 		fail(spec, "serve-starts", "MUST", "`serve --port "+str(port)+"` never answered GET /_health within 5s")
-		fail(spec, "serve-loopback-default", "MUST", "server not running")
-		fail(spec, "health-shape", "MUST", "server not running")
-		fail(spec, "shutdown", "MUST", "server not running")
-		kill_pidfile(logf + ".pid")
-		check_daemon_subcommands(spec, port)
-		return
+		for _, id := range []string{"serve-loopback-default", "health-shape", "shutdown-protected", "serve-sigterm"} {
+			fail(spec, id, "MUST", "server not running")
+		}
+		kill_pid(fg, "KILL")
+	} else {
+		pass(spec, "serve-starts", "MUST", "")
+		check_foreground(spec, port, fg)
 	}
-	pass(spec, "serve-starts", "MUST", "")
+	reap(port)
 
-	// §1 — the default bind is 127.0.0.1. We passed no --host, so whatever the
-	// kernel reports as the listen address IS the tool's default.
+	check_daemon_subcommands(spec, port)
+
+	reap(port)
+	sh("rm -rf " + daemon_home)
+	tool_env = ""
+}
+
+// check_foreground covers §1-§3 against a running `serve`.
+func check_foreground(spec, port, fg) {
+	base := "http://127.0.0.1:" + str(port)
+
+	// §1 — we passed no --host, so the kernel's listen address IS the default.
 	addr := listening_addr(port)
 	if contains(addr, "127.0.0.1") {
 		pass(spec, "serve-loopback-default", "MUST", "")
@@ -34,136 +51,302 @@ func check_daemon() {
 		fail(spec, "serve-loopback-default", "MUST", "bound "+addr+" with no --host — the default must be 127.0.0.1")
 	}
 
-	// §2 — GET /_health is open and returns {"ok":true,"service":...,"pid":...}.
-	body_file := scratch_path("health")
-	status := http_status("GET", base+"/_health", "", body_file)
-	body := read_file(body_file)
-	sh("rm -f " + body_file)
-	if status == 0 {
-		fail(spec, "health-shape", "MUST", "GET /_health did not answer within 5s")
+	// §2 — GET /_health is open: ok true, a service name, the serving pid.
+	status, body := get_health(base)
+	pid := parse_int(json_str(body, ".pid"))
+	if status != 200 {
+		fail(spec, "health-shape", "MUST", "GET /_health returned "+str(status)+" — expected 200")
 	} else {
-		if status != 200 {
-			fail(spec, "health-shape", "MUST", "GET /_health returned "+str(status)+" — expected 200")
+		if json_str(body, ".ok") != "true" || len(json_str(body, ".service")) == 0 || pid <= 1 {
+			fail(spec, "health-shape", "MUST", "/_health needs ok:true, a non-empty service and an integer pid: "+first_line(body))
 		} else {
-			missing := []string{}
-			if json_has(body, ".ok") == false {
-				missing = append(missing, "ok")
-			}
-			if json_has(body, ".service") == false {
-				missing = append(missing, "service")
-			}
-			if json_has(body, ".pid") == false {
-				missing = append(missing, "pid")
-			}
-			if len(missing) == 0 {
+			if descends_from(pid, fg) {
 				pass(spec, "health-shape", "MUST", "")
 			} else {
-				fail(spec, "health-shape", "MUST", "/_health body missing: "+join(missing, ", "))
+				fail(spec, "health-shape", "MUST", "/_health pid "+str(pid)+" is not the `serve` process or a child of it")
 			}
 		}
 	}
 
-	// §3 — POST /_shutdown answers before exiting, then the port goes away.
-	//
-	// Bounded on purpose: a tool that exits before flushing its response leaves
-	// the client waiting on a body that never arrives, which is a failed check,
-	// not a reason to stall.
-	sbody_file := scratch_path("shutdown")
-	scode := http_status("POST", base+"/_shutdown", "", sbody_file)
-	sbody := read_file(sbody_file)
-	sh("rm -f " + sbody_file)
-	if scode == 0 {
-		fail(spec, "shutdown", "MUST", "POST /_shutdown did not complete within 5s — the response was never finished (does the tool exit before flushing it?)")
+	// §3 — the route is optional. If present, a loopback bind is no excuse: no
+	// header, an empty bearer and a wrong token must all be rejected. This
+	// cannot prove a tool fails closed when its token cannot be stored.
+	problem := ""
+	for _, hdr := range []string{"", "Authorization: Bearer ", "Authorization: Bearer conformance-wrong-token"} {
+		bf := scratch_path("shutdown")
+		code := http_status("POST", base+"/_shutdown", hdr, bf)
+		reply := read_file(bf)
+		sh("rm -f " + bf)
+		if code >= 200 && code < 300 && json_has(reply, ".stopping") {
+			problem = "POST /_shutdown without a valid token was accepted (header: '" + hdr + "')"
+		}
+		sleep(300)
+		if problem == "" && http_status("GET", base+"/_health", "", "") != 200 {
+			problem = "the server stopped answering after an unauthenticated POST /_shutdown"
+		}
+		if problem != "" {
+			break
+		}
+	}
+	if problem == "" {
+		pass(spec, "shutdown-protected", "MUST", "")
 	} else {
-		if scode != 200 {
-			fail(spec, "shutdown", "MUST", "POST /_shutdown returned "+str(scode)+" — expected 200")
-		} else {
-			if json_has(sbody, ".stopping") {
-				gone := wait_gone(base, 30)
-				if gone {
-					pass(spec, "shutdown", "MUST", "")
-				} else {
-					fail(spec, "shutdown", "MUST", "/_shutdown answered 200 but the server is still listening 3s later")
-				}
-			} else {
-				fail(spec, "shutdown", "MUST", "/_shutdown body has no .stopping field")
-			}
-		}
+		fail(spec, "shutdown-protected", "MUST", problem)
 	}
 
-	kill_pidfile(logf + ".pid")
-	reap(port)
-	sh("rm -f " + logf + " " + logf + ".pid")
-
-	check_daemon_subcommands(spec, port)
+	// §1 — `serve` exits on SIGTERM. If an earlier check already killed it,
+	// start another so this result is about SIGTERM.
+	target := fg
+	if refused(port) {
+		target = serve_bg(port)
+		_ = wait_health(base, 50)
+	}
+	kill_pid(target, "TERM")
+	if wait_refused(port, 50) {
+		pass(spec, "serve-sigterm", "MUST", "")
+	} else {
+		fail(spec, "serve-sigterm", "MUST", "`serve` was still listening 5s after SIGTERM")
+		kill_pid(target, "KILL")
+	}
 }
 
-// check_daemon_subcommands covers §4: daemon start|stop|status, idempotent.
+// check_daemon_subcommands covers §4 and §5.
 func check_daemon_subcommands(spec, port) {
 	base := "http://127.0.0.1:" + str(port)
+	flag := " --port " + str(port)
 
-	// §4 — `daemon status` on a stopped daemon is a clean, truthful answer.
-	code, out, _ := run("daemon status")
-	if is_json(out) {
-		pass(spec, "daemon-status-json", "SHOULD", "")
+	// §4 — `status` with nothing running: JSON, exit 3.
+	code, out, _ := run("daemon status" + flag)
+	if is_json(out) && code == 3 {
+		pass(spec, "daemon-status-stopped", "MUST", "")
 	} else {
-		fail(spec, "daemon-status-json", "SHOULD", "`daemon status` stdout is not JSON")
-	}
-	_ = code
-
-	// §4 — `daemon stop` when nothing runs is a no-op success, not an error.
-	scode, _, _ := run("daemon stop --port " + str(port))
-	if scode == 0 {
-		pass(spec, "daemon-stop-noop", "MUST", "")
-	} else {
-		fail(spec, "daemon-stop-noop", "MUST", "`daemon stop` on a stopped daemon exited "+str(scode)+" — must be a no-op success")
+		fail(spec, "daemon-status-stopped", "MUST", "`daemon status` when stopped must print JSON and exit 3, exited "+str(code))
 	}
 
-	// §4 — `daemon start` launches detached and returns once healthy.
-	code1, _, _ := run("daemon start --port " + str(port))
-	if code1 != 0 {
-		fail(spec, "daemon-start", "MUST", "`daemon start` exited "+str(code1))
-		fail(spec, "daemon-start-idempotent", "MUST", "daemon never started")
+	// §4 — `stop` when nothing runs is a no-op success.
+	scode, _, _ := run("daemon stop" + flag)
+	expect_code(spec, "daemon-stop-noop", scode, 0, "`daemon stop` with nothing running")
+
+	// §4 — `start` launches detached and returns once healthy.
+	code1, _, _ := run("daemon start" + flag)
+	status, body := get_health(base)
+	pid := parse_int(json_str(body, ".pid"))
+	if code1 != 0 || status != 200 || pid <= 1 {
+		fail(spec, "daemon-start", "MUST", "`daemon start` exited "+str(code1)+", /_health returned "+str(status))
+		run_quiet("daemon stop" + flag)
 		return
 	}
-	if wait_health(base, 50) {
-		pass(spec, "daemon-start", "MUST", "")
+	pass(spec, "daemon-start", "MUST", "")
+
+	// §4 — starting again must not spawn or replace anything.
+	code2, _, _ := run("daemon start" + flag)
+	_, body2 := get_health(base)
+	if code2 == 0 && parse_int(json_str(body2, ".pid")) == pid && listener_count(port) <= 1 {
+		pass(spec, "daemon-start-idempotent", "MUST", "")
 	} else {
-		fail(spec, "daemon-start", "MUST", "`daemon start` returned 0 but /_health never answered")
-		run_quiet("daemon stop --port " + str(port))
-		return
+		fail(spec, "daemon-start-idempotent", "MUST", "a second `daemon start` must exit 0 and leave the same single process, exited "+str(code2))
 	}
 
-	// §4 — starting again must not race a second process onto the port.
-	code2, _, _ := run("daemon start --port " + str(port))
-	nproc := listener_count(port)
-	if code2 == 0 {
-		if nproc <= 1 {
-			pass(spec, "daemon-start-idempotent", "MUST", "")
-		} else {
-			fail(spec, "daemon-start-idempotent", "MUST", "a second `daemon start` left "+str(nproc)+" listeners on the port")
-		}
+	rcode, rout, _ := run("daemon status" + flag)
+	if is_json(rout) && rcode == 0 {
+		pass(spec, "daemon-status-running", "MUST", "")
 	} else {
-		fail(spec, "daemon-start-idempotent", "MUST", "a second `daemon start` exited "+str(code2)+" — it must report the running instance and succeed")
+		fail(spec, "daemon-status-running", "MUST", "`daemon status` while running must print JSON and exit 0, exited "+str(rcode))
 	}
 
-	// §4 — stop actually stops.
-	run_quiet("daemon stop --port " + str(port))
-	if wait_gone(base, 30) {
+	// Where the tool records its pid is its own business (the path in the spec
+	// is a reference), so find it while the managed daemon is up.
+	_, found, _ := exec("grep -rlxE '[[:space:]]*" + str(pid) + "[[:space:]]*' " + daemon_home + " 2>/dev/null | head -1")
+	record_file := trim(found)
+
+	// §4/§5 — a hung daemon must never be reported as stopped.
+	kill_pid(pid, "STOP")
+	hcode, _, _ := run("daemon stop" + flag)
+	kept := record_file == "" || file_has_pid(record_file, pid)
+	kill_pid(pid, "CONT")
+	if hcode == 110 && kept {
+		pass(spec, "daemon-stop-hung", "MUST", "")
+	} else {
+		fail(spec, "daemon-stop-hung", "MUST", "with the daemon suspended, `stop` must exit 110 and keep its record, exited "+str(hcode))
+	}
+	sleep(500)
+	if refused(port) {
+		// the SIGTERM a strong check may send lands on resume
+		run_quiet("daemon start" + flag)
+		_, again := get_health(base)
+		pid = parse_int(json_str(again, ".pid"))
+	}
+
+	// §4 — stop actually stops, confirms it, and stays idempotent.
+	tcode, tout, _ := run("daemon stop" + flag)
+	gone := wait_refused(port, 30)
+	again_code, _, _ := run("daemon stop" + flag)
+	if tcode == 0 && json_str(tout, ".daemon") == "stopped" && gone && again_code == 0 {
 		pass(spec, "daemon-stop", "MUST", "")
 	} else {
-		fail(spec, "daemon-stop", "MUST", "`daemon stop` returned but the port is still listening")
+		fail(spec, "daemon-stop", "MUST", "expected exit 0 with daemon:stopped, a closed port and a repeatable stop; exits "+str(tcode)+" then "+str(again_code))
+	}
+	reap(port)
+
+	check_unmanaged(spec, port, record_file)
+	check_port_taken(spec, port, record_file)
+}
+
+// check_unmanaged: a server `daemon start` did not launch is left running, even
+// when a stale record points at some other live process.
+func check_unmanaged(spec, port, record_file) {
+	base := "http://127.0.0.1:" + str(port)
+	flag := " --port " + str(port)
+
+	fg := serve_bg(port)
+	if wait_health(base, 50) == false {
+		fail(spec, "daemon-stop-refuses-unmanaged", "MUST", "`serve` did not start")
+		kill_pid(fg, "KILL")
+		return
+	}
+	code, _, _ := run("daemon stop" + flag)
+	sleep(300)
+	if code == 110 && alive(fg) {
+		pass(spec, "daemon-stop-refuses-unmanaged", "MUST", "")
+	} else {
+		fail(spec, "daemon-stop-refuses-unmanaged", "MUST", "`stop` on a plain `serve` must exit 110 and leave it running, exited "+str(code))
 	}
 
-	// Unconditional: a server that outlives these checks holds the caller's
-	// stdout open, which wedges a CI step long after the harness has finished.
+	if record_file == "" {
+		pass(spec, "daemon-stale-record", "MUST", "skipped: no PID file found under HOME")
+	} else {
+		if refused(port) {
+			fg = serve_bg(port)
+			_ = wait_health(base, 50)
+		}
+		bystander := spawn_bg("sleep 60")
+		write_file(record_file, str(bystander))
+		bcode, _, _ := run("daemon stop" + flag)
+		sleep(300)
+		if bcode != 0 && alive(bystander) && alive(fg) {
+			pass(spec, "daemon-stale-record", "MUST", "")
+		} else {
+			fail(spec, "daemon-stale-record", "MUST", "a stale record must not get any process signalled; `stop` exited "+str(bcode))
+		}
+		kill_pid(bystander, "KILL")
+		sh("rm -f " + record_file)
+	}
+	kill_pid(fg, "KILL")
 	reap(port)
+}
+
+// check_port_taken: `start` must fail, and record nothing, when something that
+// is not this tool already holds the port.
+func check_port_taken(spec, port, record_file) {
+	c, _, _ := exec("command -v python3")
+	if c != 0 {
+		pass(spec, "daemon-start-port-taken", "MUST", "skipped: needs python3 for a foreign listener")
+		return
+	}
+	other := spawn_bg("python3 -I -m http.server " + str(port) + " --bind 127.0.0.1 --directory " + daemon_home)
+	i := 0
+	while i < 50 && refused(port) {
+		sleep(100)
+		i = i + 1
+	}
+	code, _, _ := run("daemon start --port " + str(port))
+	untouched := record_file == "" || sh("test ! -e "+record_file) == 0
+	if code == 100 && untouched && alive(other) {
+		pass(spec, "daemon-start-port-taken", "MUST", "")
+	} else {
+		fail(spec, "daemon-start-port-taken", "MUST", "with a foreign listener, `start` must exit 100 and write no record, exited "+str(code))
+	}
+	kill_pid(other, "KILL")
+}
+
+func expect_code(spec, id, got, want, what) {
+	if got == want {
+		pass(spec, id, "MUST", "")
+	} else {
+		fail(spec, id, "MUST", what+" must exit "+str(want)+", exited "+str(got))
+	}
+}
+
+// spawn_bg starts a command detached and returns its pid.
+func spawn_bg(cmd) (pid) {
+	pf := scratch_path("bgpid")
+	sh("nohup " + cmd + " > /dev/null 2>&1 < /dev/null & echo $! > " + pf)
+	pid = parse_int(trim(read_file(pf)))
+	sh("rm -f " + pf)
+}
+
+func serve_bg(port) (pid) {
+	pid = spawn_bg("env HOME=" + daemon_home + " " + tool_path + " serve --port " + str(port))
+}
+
+// kill_pid never signals 0, 1 or a negative number.
+func kill_pid(pid, sig) {
+	if pid > 1 {
+		sh("kill -" + sig + " " + str(pid) + " 2>/dev/null")
+	}
+}
+
+func alive(pid) (yes) {
+	yes = pid > 1 && sh("kill -0 "+str(pid)+" 2>/dev/null") == 0
+}
+
+// descends_from allows a wrapper script that did not exec the real server.
+func descends_from(pid, root) (yes) {
+	yes = false
+	p := pid
+	i := 0
+	while i < 6 && p > 1 {
+		if p == root {
+			yes = true
+			return
+		}
+		_, out, _ := exec("ps -o ppid= -p " + str(p))
+		p = parse_int(trim(out))
+		i = i + 1
+	}
+}
+
+func file_has_pid(path, pid) (yes) {
+	yes = parse_int(trim(read_file(path))) == pid
+}
+
+func get_health(base) (status, body) {
+	bf := scratch_path("health")
+	status = http_status("GET", base+"/_health", "", bf)
+	body = read_file(bf)
+	sh("rm -f " + bf)
+}
+
+// refused: curl exit 7 means nothing accepts the connection. A timeout does not
+// count, because a hung server is still there.
+func refused(port) (yes) {
+	yes = sh("curl -s -m 1 -o /dev/null http://127.0.0.1:"+str(port)+"/; test $? = 7") == 0
+}
+
+func wait_refused(port, tries) (ok) {
+	ok = false
+	i := 0
+	while i < tries {
+		if refused(port) {
+			ok = true
+			return
+		}
+		sleep(100)
+		i = i + 1
+	}
+}
+
+func listener_count(port) (n) {
+	_, out, _ := exec("ss -ltn 2>/dev/null | grep -c ':" + str(port) + " '")
+	n = parse_int(trim(out))
 }
 
 // reap kills anything still listening on the test port, whatever the checks
-// concluded about it.
+// concluded about it: a server that outlives them wedges CI. SIGKILL also takes
+// a process left suspended.
 func reap(port) {
-	sh("fuser -k " + str(port) + "/tcp 2>/dev/null")
+	sh("fuser -k -KILL " + str(port) + "/tcp >/dev/null 2>&1")
+	sleep(200)
 }
 
 // wait_health polls /_health rather than sleeping a fixed amount (§4).
@@ -178,26 +361,4 @@ func wait_health(base, tries) (ok) {
 		sleep(100)
 		i = i + 1
 	}
-}
-
-func wait_gone(base, tries) (ok) {
-	ok = false
-	i := 0
-	while i < tries {
-		if http_status("GET", base+"/_health", "", "") != 200 {
-			ok = true
-			return
-		}
-		sleep(100)
-		i = i + 1
-	}
-}
-
-func listener_count(port) (n) {
-	_, out, _ := exec("ss -ltn 2>/dev/null | grep -c ':" + str(port) + " '")
-	n = parse_int(trim(out))
-}
-
-func kill_pidfile(path) {
-	sh("kill $(cat " + path + " 2>/dev/null) 2>/dev/null")
 }

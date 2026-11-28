@@ -14,10 +14,14 @@
 // Every invocation is also bounded by `timeout`: a tool that ignores its
 // arguments and starts a server instead of printing a version is a real thing
 // that happens, and it should fail its check rather than stall the run.
+// tool_env is an optional environment prefix for tool invocations; the daemon
+// checks use it to give the tool a throwaway HOME.
+var tool_env = ""
+
 func run(argstr) (code, out, err) {
 	ob := scratch_path("out")
 	eb := scratch_path("err")
-	code = sh("timeout " + str(tool_timeout()) + " " + tool_path + " " + argstr +
+	code = sh(tool_env + "timeout " + str(tool_timeout()) + " " + tool_path + " " + argstr +
 		" > " + ob + " 2> " + eb + " < /dev/null")
 	out = read_file(ob)
 	err = read_file(eb)
@@ -146,14 +150,14 @@ func sh(cmd) (code) {
 
 // run_quiet drives the tool under test for its side effect only.
 func run_quiet(argstr) (code) {
-	code = sh("timeout " + str(tool_timeout()) + " " + tool_path + " " + argstr)
+	code = sh(tool_env + "timeout " + str(tool_timeout()) + " " + tool_path + " " + argstr + " > /dev/null 2>&1 < /dev/null")
 }
 
 // ---- bounded HTTP ----
 //
 // machin's http_get/http_request have no timeout, so a server that accepts a
 // connection and never finishes the response hangs the harness forever. That is
-// exactly what a tool failing the /_shutdown rule looks like: it answers, exits
+// what a hung or half-exited server looks like: it answers, exits
 // mid-flush, and the client waits on a body that will never arrive. A tool
 // misbehaving must fail its check, not stall the run — so every request the
 // harness makes goes through curl with a hard --max-time.

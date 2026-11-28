@@ -2,7 +2,7 @@
 // per cli-guide-spec §2.
 
 func tool_version() (v) {
-	v = "1.0.0"
+	v = "2.0.0"
 }
 
 func guide_json() (s) {
@@ -42,7 +42,7 @@ func guide_json() (s) {
 	s = s + "],"
 	s = s + "\"gotchas\":["
 	s = s + "\"The daemon checks bind a real loopback port and start/stop the tool. Do not run them against a production daemon.\","
-	s = s + "\"--specs daemon expects `serve`, `daemon start|stop|status` and the /_health and /_shutdown routes. A pure CLI with no server should omit it.\","
+	s = s + "\"--specs daemon checks cli-daemon-spec 2.0 for tools with an HTTP server: `serve`, `daemon start|stop|status` and /_health. /_shutdown is not required; if present it must reject unauthenticated requests. The no-HTTP variant is not covered.\","
 	s = s + "\"The loopback-default check reads the kernel's listen table (ss), so it needs iproute2 on the machine running the harness.\","
 	s = s + "\"A tool that prints its result only on stderr passes no output check: an agent that ignores stderr must still get the answer.\","
 	s = s + "\"The guide-embedded check re-runs `guide` behind a dead proxy. A guide that fetches a URL at runtime fails it — which is the point.\""
@@ -71,7 +71,7 @@ func guide_markdown() (s) {
 	s = s + "- `version [--json]`\n\n"
 	s = s + "## Gotchas\n\n"
 	s = s + "- The daemon checks start and stop the real tool on a free loopback port.\n"
-	s = s + "- `--specs daemon` expects serve / daemon start|stop|status / _health / _shutdown.\n"
+	s = s + "- `--specs daemon` is cli-daemon-spec 2.0 (HTTP shape): /_shutdown is optional and must be protected.\n"
 	s = s + "- The loopback check reads the kernel listen table, so it needs iproute2 (`ss`).\n"
 	s = s + "- A tool whose answer appears only on stderr fails the output checks by design.\n"
 }

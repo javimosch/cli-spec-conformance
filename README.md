@@ -84,19 +84,32 @@ at runtime fails — which is exactly the rule.
 
 ### cli-daemon-spec
 
-These start a **real server on a free loopback port** and talk to it.
+Checks cli-daemon-spec **2.0** for tools with an HTTP server. They start **real
+servers on a free loopback port**, signal them (including `SIGSTOP`), and run
+under a throwaway `HOME`. The no-HTTP variant (§5.5) is not covered.
 
 | id | level | rule |
 |---|---|---|
 | `serve-starts` | MUST | `serve --port P` comes up and answers `/_health` (§1) |
 | `serve-loopback-default` | MUST | with no `--host` the kernel shows it bound to 127.0.0.1 (§1) |
-| `health-shape` | MUST | `/_health` returns 200 `{ok,service,pid}` (§2) |
-| `shutdown` | MUST | `POST /_shutdown` answers 200 `{stopping}` then exits (§3) |
-| `daemon-status-json` | SHOULD | `daemon status` prints JSON (§4) |
-| `daemon-stop-noop` | MUST | `daemon stop` on a stopped daemon is a no-op success (§4) |
-| `daemon-start` | MUST | `daemon start` returns once healthy (§4) |
-| `daemon-start-idempotent` | MUST | a second `start` does not race a second listener onto the port (§4) |
-| `daemon-stop` | MUST | `daemon stop` actually stops it (§4) |
+| `health-shape` | MUST | `/_health` returns 200 with `ok`, `service` and the serving `pid` (§2) |
+| `shutdown-protected` | MUST | `/_shutdown` is optional; no unauthenticated `POST` may stop the server, even on loopback (§3) |
+| `serve-sigterm` | MUST | `serve` exits on `SIGTERM` (§1) |
+| `daemon-status-stopped` | MUST | `status` prints JSON and exits 3 when stopped (§4) |
+| `daemon-stop-noop` | MUST | `stop` with nothing running succeeds (§4) |
+| `daemon-start` | MUST | `start` returns once healthy (§4) |
+| `daemon-start-idempotent` | MUST | a second `start` leaves the same single process (§4) |
+| `daemon-status-running` | MUST | `status` exits 0 when running (§4) |
+| `daemon-stop-hung` | MUST | with the daemon suspended, `stop` exits 110 and keeps its record (§4) |
+| `daemon-stop` | MUST | `stop` stops it, confirms, and can be repeated (§4) |
+| `daemon-stop-refuses-unmanaged` | MUST | a plain `serve` is refused with 110 and left running (§4) |
+| `daemon-stale-record` | MUST | a stale PID file gets no process signalled (§5) |
+| `daemon-start-port-taken` | MUST | with a foreign listener, `start` exits 100 and records nothing (§4, §5.1) |
+
+`daemon-stale-record` is skipped when no PID file is found under `HOME`, and
+`daemon-start-port-taken` without `python3`; a skip passes and says so in its
+detail. Black-box checks cannot prove that a shipped `/_shutdown` fails closed
+when its token cannot be stored.
 
 ## In CI
 
@@ -111,8 +124,7 @@ These start a **real server on a free loopback port** and talk to it.
 
 ## Requirements
 
-Linux. The daemon checks read the kernel listen table via `ss` (iproute2), and
-progress lines reach stderr through `/proc/$PPID/fd/2`.
+Linux. The daemon checks use `curl`, `fuser`, `ps` and `ss` (iproute2).
 
 ## Exit codes
 
